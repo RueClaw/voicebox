@@ -14,15 +14,29 @@
     "core:webview:default",
     "core:webview:allow-internal-toggle-devtools",
     "shell:allow-open",
-    "shell:allow-execute",
-    "shell:allow-spawn",
+    {
+      "identifier": "shell:allow-execute",
+      "allow": [{ "name": "binaries/voicebox-server", "sidecar": true }]
+    },
     "updater:default",
     "process:default",
     "dialog:default",
     "dialog:allow-save",
     "dialog:allow-open",
     "fs:default",
-    "fs:read-all",
-    "fs:write-all"
+    {
+      "identifier": "fs:allow-read",
+      "allow": [
+        { "path": "$APPDATA/**" },
+        { "path": "$DOWNLOAD/**" }
+      ]
+    },
+    {
+      "identifier": "fs:allow-write",
+      "allow": [
+        { "path": "$APPDATA/**" },
+        { "path": "$DOWNLOAD/**" }
+      ]
+    }
   ]
 }
