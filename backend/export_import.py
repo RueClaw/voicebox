@@ -47,6 +47,33 @@ def _get_unique_profile_name(name: str, db: Session) -> str:
         counter += 1
 
 
+def _validate_zip_filename(filename: str) -> str:
+    """
+    Validate and sanitize a filename extracted from a ZIP archive.
+
+    Rejects path traversal attempts and absolute paths, strips leading './'.
+
+    Args:
+        filename: Filename from ZIP archive
+
+    Returns:
+        Sanitized filename
+
+    Raises:
+        ValueError: If filename contains traversal or absolute path components
+    """
+    if ".." in filename:
+        raise ValueError(f"Invalid ZIP entry: path traversal detected in '{filename}'")
+    if filename.startswith("/"):
+        raise ValueError(f"Invalid ZIP entry: absolute path detected in '{filename}'")
+    if "\\" in filename:
+        raise ValueError(f"Invalid ZIP entry: backslash path detected in '{filename}'")
+    # Strip leading './'
+    while filename.startswith("./"):
+        filename = filename[2:]
+    return filename
+
+
 def export_profile_to_zip(profile_id: str, db: Session) -> bytes:
     """
     Export a voice profile to a ZIP archive.
@@ -141,43 +168,52 @@ async def import_profile_from_zip(file_bytes: bytes, db: Session) -> VoiceProfil
     
     try:
         with zipfile.ZipFile(zip_buffer, 'r') as zip_file:
+            # Check for corrupted archive
+            bad_file = zip_file.testzip()
+            if bad_file is not None:
+                raise ValueError(f"Corrupted ZIP archive: bad file '{bad_file}'")
+
             # Validate ZIP structure
             namelist = zip_file.namelist()
-            
+
             if "manifest.json" not in namelist:
                 raise ValueError("ZIP archive missing manifest.json")
-            
+
             if "samples.json" not in namelist:
                 raise ValueError("ZIP archive missing samples.json")
-            
+
             # Read manifest
             manifest_data = json.loads(zip_file.read("manifest.json"))
-            
+
             if "version" not in manifest_data:
                 raise ValueError("Invalid manifest.json: missing version")
-            
+
             if "profile" not in manifest_data:
                 raise ValueError("Invalid manifest.json: missing profile")
-            
+
             profile_data = manifest_data["profile"]
-            
+
             # Read samples mapping
             samples_data = json.loads(zip_file.read("samples.json"))
-            
+
             if not isinstance(samples_data, dict):
                 raise ValueError("Invalid samples.json: must be a dictionary")
-            
+
+            # Validate sample filenames against path traversal
+            for filename in samples_data:
+                _validate_zip_filename(filename)
+
             # Get unique profile name
             original_name = profile_data.get("name", "Imported Profile")
             unique_name = _get_unique_profile_name(original_name, db)
-            
+
             # Create profile
             profile_create = VoiceProfileCreate(
                 name=unique_name,
                 description=profile_data.get("description"),
                 language=profile_data.get("language", "en"),
             )
-            
+
             profile = await create_profile(profile_create, db)
 
             # Extract and add samples
@@ -188,7 +224,7 @@ async def import_profile_from_zip(file_bytes: bytes, db: Session) -> VoiceProfil
             avatar_files = [f for f in namelist if f.startswith("avatar.")]
             if avatar_files:
                 try:
-                    avatar_file = avatar_files[0]
+                    avatar_file = _validate_zip_filename(avatar_files[0])
                     # Extract to temporary file
                     import tempfile
                     with tempfile.NamedTemporaryFile(suffix=Path(avatar_file).suffix, delete=False) as tmp:
@@ -331,35 +367,44 @@ async def import_generation_from_zip(file_bytes: bytes, db: Session) -> dict:
     
     try:
         with zipfile.ZipFile(zip_buffer, 'r') as zip_file:
+            # Check for corrupted archive
+            bad_file = zip_file.testzip()
+            if bad_file is not None:
+                raise ValueError(f"Corrupted ZIP archive: bad file '{bad_file}'")
+
             # Validate ZIP structure
             namelist = zip_file.namelist()
-            
+
             if "manifest.json" not in namelist:
                 raise ValueError("ZIP archive missing manifest.json")
-            
+
             # Read manifest
             manifest_data = json.loads(zip_file.read("manifest.json"))
-            
+
             if "version" not in manifest_data:
                 raise ValueError("Invalid manifest.json: missing version")
-            
+
             if "generation" not in manifest_data:
                 raise ValueError("Invalid manifest.json: missing generation data")
-            
+
             generation_data = manifest_data["generation"]
             profile_data = manifest_data.get("profile", {})
-            
+
             # Validate required fields
             required_fields = ["text", "language", "duration"]
             for field in required_fields:
                 if field not in generation_data:
                     raise ValueError(f"Invalid manifest.json: missing generation.{field}")
-            
+
             # Find audio file in archive
             audio_files = [f for f in namelist if f.startswith("audio/") and f.endswith(".wav")]
             if not audio_files:
                 raise ValueError("No audio file found in ZIP archive")
-            
+
+            # Validate audio filenames against path traversal
+            for af in audio_files:
+                _validate_zip_filename(af)
+
             audio_file_path = audio_files[0]
             
             # Check if we should match an existing profile or create metadata
