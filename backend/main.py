@@ -2,10 +2,20 @@
 FastAPI application for voicebox backend.
 
 Handles voice cloning, generation history, and server mode.
+
+Security environment variables
+------------------------------
+VOICEBOX_CORS_ORIGINS : comma-separated allowed origins
+    Default: http://localhost:5173,http://localhost:3000,tauri://localhost,https://tauri.localhost
+VOICEBOX_API_KEY : optional Bearer token for API authentication
+    When set, all requests (except GET / and GET /health) must include
+    an ``Authorization: Bearer <key>`` header.  Unset = no auth required.
 """
 
-from fastapi import FastAPI, Depends, UploadFile, File, Form, HTTPException
+from fastapi import FastAPI, Depends, UploadFile, File, Form, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.responses import JSONResponse
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session
@@ -54,14 +64,45 @@ app = FastAPI(
     version=__version__,
 )
 
-# CORS middleware
+# CORS middleware – origins are configurable via env var
+_DEFAULT_CORS_ORIGINS = [
+    "http://localhost:5173",
+    "http://localhost:3000",
+    "tauri://localhost",
+    "https://tauri.localhost",
+]
+_cors_origins_env = os.environ.get("VOICEBOX_CORS_ORIGINS")
+_cors_origins = (
+    [o.strip() for o in _cors_origins_env.split(",") if o.strip()]
+    if _cors_origins_env
+    else _DEFAULT_CORS_ORIGINS
+)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # Configure appropriately for production
+    allow_origins=_cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Optional API-key authentication middleware
+_VOICEBOX_API_KEY = os.environ.get("VOICEBOX_API_KEY")
+_AUTH_EXEMPT_PATHS = {"/", "/health"}
+
+
+class _APIKeyMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request: Request, call_next):
+        if _VOICEBOX_API_KEY and request.url.path not in _AUTH_EXEMPT_PATHS:
+            auth = request.headers.get("Authorization", "")
+            if not auth.startswith("Bearer ") or auth[7:] != _VOICEBOX_API_KEY:
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "Invalid or missing API key"},
+                )
+        return await call_next(request)
+
+
+app.add_middleware(_APIKeyMiddleware)
 
 
 # ============================================
@@ -75,8 +116,15 @@ async def root():
 
 
 @app.post("/shutdown")
-async def shutdown():
-    """Gracefully shutdown the server."""
+async def shutdown(request: Request):
+    """Gracefully shutdown the server.
+
+    Restricted to loopback clients (127.0.0.1 / ::1).
+    """
+    client_host = request.client.host if request.client else None
+    if client_host not in ("127.0.0.1", "::1"):
+        raise HTTPException(status_code=403, detail="Shutdown is only allowed from localhost")
+
     async def shutdown_async():
         await asyncio.sleep(0.1)  # Give response time to send
         os.kill(os.getpid(), signal.SIGTERM)
